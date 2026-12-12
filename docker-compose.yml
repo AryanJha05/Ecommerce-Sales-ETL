@@ -1,0 +1,68 @@
+name: ecommerce-sales-etl
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ecommerce}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: postgres
+      TZ: UTC
+    volumes:
+      - ecommerce_postgres:/var/lib/postgresql/data
+      - ./database/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ecommerce} -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  payment-api:
+    build: ./payment_api
+    environment:
+      REPORT_DATE: ${REPORT_DATE:-}
+      TZ: UTC
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health', timeout=3)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  airflow:
+    build:
+      context: .
+      dockerfile: airflow/Dockerfile
+    user: "${AIRFLOW_UID:-50000}:0"
+    command: standalone
+    environment:
+      AIRFLOW_HOME: /opt/airflow/home
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
+      PYTHONPATH: /opt/airflow
+      TZ: UTC
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      POSTGRES_USER: ${POSTGRES_USER:-ecommerce}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PAYMENT_API_URL: http://payment-api:5000/payments
+      DATA_DIR: /opt/airflow/data
+      REPORT_DIR: /opt/airflow/reports
+    ports:
+      - "127.0.0.1:${AIRFLOW_PORT:-8082}:8080"
+    volumes:
+      - ./dags:/opt/airflow/dags:ro
+      - ./scripts:/opt/airflow/scripts:ro
+      - ./data:/opt/airflow/data
+      - ./reports:/opt/airflow/reports
+      - ecommerce_airflow:/opt/airflow/home
+    depends_on:
+      postgres:
+        condition: service_healthy
+      payment-api:
+        condition: service_healthy
+
+volumes:
+  ecommerce_postgres:
+  ecommerce_airflow:
